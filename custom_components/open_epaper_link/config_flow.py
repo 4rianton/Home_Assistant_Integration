@@ -8,10 +8,11 @@ import aiohttp
 import voluptuous as vol
 from habluetooth.models import BluetoothServiceInfoBleak
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntry, OptionsFlow
+from homeassistant.config_entries import ConfigEntry, OptionsFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import TextSelectorType
@@ -41,7 +42,7 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for OpenEPaperLink.
 
-    Implements the flow for initial integration setup and reauthorization.
+    Implements the flow for initial integration setup.
     The flow validates that the provided AP host is reachable and responds
     correctly before creating a configuration entry.
 
@@ -49,13 +50,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     context between user interactions.
     """
 
-    VERSION = 3
+    VERSION = 4
 
     def __init__(self) -> None:
         """Initialize flow."""
         self._host: str | None = None
         self._discovery_info: BluetoothServiceInfoBleak | None = None
         self._discovered_device: dict[str, Any] | None = {}
+        self._dhcp_discovery_info: DhcpServiceInfo | None = None
 
     async def _validate_input(self, host: str) -> tuple[dict[str, str], str | None]:
         """Validate the user input allows us to connect.
@@ -63,7 +65,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user.
         """
         errors = {}
-        info = None
 
         # Remove any http:// or https:// prefix
         host = host.replace("http://", "").replace("https://", "")
@@ -133,6 +134,42 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ):
+        """Handle reconfiguration of the AP host."""
+        entry = self._get_reconfigure_entry()
+
+        # BLE entries do not expose reconfiguration
+        if entry.data.get("device_type") == "ble":
+            return self.async_abort(reason="no_reconfigure_ble")
+
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            info, error = await self._validate_input(user_input[CONF_HOST])
+            if not error:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=self._host,
+                    title=info.get("title"),
+                    data_updates={CONF_HOST: self._host},
+                )
+            errors["base"] = error
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_HOST,
+                        default=entry.data.get(CONF_HOST, ""),
+                    ): str
+                }
+            ),
+            errors=errors,
+        )
+
     async def async_step_bluetooth(
             self, discovery_info: BluetoothServiceInfoBleak
     ):
@@ -149,9 +186,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         manufacturer_id = None
         manufacturer_data = b''
 
-        # Check for known manufacturer IDs (ATC: 4919, OEPL: 9286)
+        # Check for ATC manufacturer ID (4919)
         for mfg_id, mfg_data in discovery_info.manufacturer_data.items():
-            if mfg_id in (4919, 9286):
+            if mfg_id == 4919:
                 manufacturer_id = mfg_id
                 manufacturer_data = mfg_data
                 break
@@ -178,7 +215,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             _LOGGER.error("Failed to parse advertising data: %s", e)
             return self.async_abort(reason="invalid_advertising_data")
 
-        device_name = discovery_info.name or f"OEPL_BLE_{discovery_info.address[-8:].replace(':', '')}"
+        device_name = discovery_info.name or f"ATC_BLE_{discovery_info.address[-8:].replace(':', '')}"
 
         self._discovered_device = {
             "address": discovery_info.address,
@@ -191,6 +228,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             "protocol_type": protocol.protocol_name,  # Store protocol type
         }
         _LOGGER.debug("Discovered device info: %s", self._discovered_device)
+
+        # Set discovery context for proper display in UI
+        self.context["title_placeholders"] = {
+            "name": self._discovered_device["name"],
+        }
 
         return await self.async_step_bluetooth_confirm()
 
@@ -205,11 +247,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             try:
                 # Get protocol handler for this device
-                protocol = get_protocol_by_manufacturer_id(
-                    9286 if self._discovered_device["protocol_type"] == "oepl" else 4919
-                )
+                protocol = get_protocol_by_manufacturer_id(4919)
 
-                # Interrogate device using protocol-specific method
                 async with BLEConnection(
                     self.hass,
                     self._discovered_device["address"],
@@ -222,58 +261,49 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
                 # Interrogation must succeed - no fallback
                 if not capabilities:
-                    raise ConfigValidationError("Device returned invalid configuration data")
+                    raise ConfigValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="config_flow_invalid_config"
+                    )
 
-                # Generate model name based on protocol type
                 hw_type = self._discovered_device["hw_type"]
 
-                if self._discovered_device["protocol_type"] == "oepl":
-                    # OEPL devices: Store complete config, generate model name from DisplayConfig
-                    from .ble.tlv_parser import config_to_dict, generate_model_name
+                # Use tagtypes.json lookup to build device metadata
+                tag_types_manager = await get_tag_types_manager(self.hass)
+                model_name = get_hw_string(hw_type) if hw_type else "Unknown"
+                _LOGGER.debug("Resolved hw_type %s to model: %s", hw_type, model_name)
 
-                    if hasattr(protocol, '_last_config') and protocol._last_config:
-                        # Store complete OEPL config for future use
-                        device_metadata = {
-                            "oepl_config": config_to_dict(protocol._last_config),
-                        }
+                # Refine color_scheme using TagTypes db
+                if tag_types_manager.is_in_hw_map(hw_type):
+                    tag_type = await tag_types_manager.get_tag_info(hw_type)
+                    color_table = tag_type.color_table
 
-                        # Generate model name from display config
-                        if protocol._last_config.displays:
-                            model_name = generate_model_name(protocol._last_config.displays[0])
-                            device_metadata["model_name"] = model_name
-                            _LOGGER.debug("Generated model name from config: %s", model_name)
-                        else:
-                            _LOGGER.warning("OEPL config has no display config")
+                    if 'yellow' in color_table and 'red' in color_table:
+                        color_scheme = 3 # BWRY
+                    elif 'yellow' in color_table:
+                        color_scheme = 2 # BWY
+                    elif 'red' in color_table:
+                        color_scheme = 1 # BWR
                     else:
-                        # Fallback if config unavailable (shouldn't happen for OEPL)
-                        model_name = get_hw_string(hw_type) if hw_type else "Unknown"
-                        _LOGGER.warning("OEPL config unavailable, using tagtypes fallback: %s", model_name)
-                        # Store individual fields as fallback
-                        device_metadata = {
-                            "hw_type": hw_type,
-                            "fw_version": self._discovered_device["fw_version"],
-                            "width": capabilities.width,
-                            "height": capabilities.height,
-                            "rotatebuffer": capabilities.rotatebuffer,
-                            "color_support": capabilities.color_support,
-                            "model_name": model_name,
-                        }
+                        color_scheme = 0 # BW
                 else:
-                    # ATC devices: Use tagtypes.json lookup and store individual fields
-                    await get_tag_types_manager(self.hass)
-                    model_name = get_hw_string(hw_type) if hw_type else "Unknown"
-                    _LOGGER.debug("Resolved hw_type %s to model: %s", hw_type, model_name)
+                    # Fallback to protocol detection
+                    color_scheme = capabilities.color_scheme
+                    _LOGGER.warning(
+                        "hw_type %s not in TagTypes, using protocol color_scheme: %d",
+                        hw_type, color_scheme
+                    )
 
-                    # Build device metadata from capabilities
-                    device_metadata = {
-                        "hw_type": hw_type,
-                        "fw_version": self._discovered_device["fw_version"],
-                        "width": capabilities.width,
-                        "height": capabilities.height,
-                        "rotatebuffer": capabilities.rotatebuffer,
-                        "color_support": capabilities.color_support,
-                        "model_name": model_name,
-                    }
+                # Build device metadata from capabilities
+                device_metadata = {
+                    "hw_type": hw_type,
+                    "fw_version": self._discovered_device["fw_version"],
+                    "width": capabilities.width,
+                    "height": capabilities.height,
+                    "rotatebuffer": capabilities.rotatebuffer,
+                    "color_scheme": color_scheme,
+                    "model_name": model_name,
+                }
 
                 return self.async_create_entry(
                     title=self._discovered_device['name'],
@@ -283,6 +313,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         "device_metadata": device_metadata,
                         "device_type": "ble",
                         "protocol_type": self._discovered_device["protocol_type"],  # Store protocol
+                        "send_welcome_image": True,
                     }
                 )
 
@@ -348,36 +379,78 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders=description_placeholders,
         )
 
-    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
-        """Handle reauthorization."""
-        self._host = entry_data[CONF_HOST]
-        return await self.async_step_reauth_confirm()
+    async def async_step_dhcp(
+            self, discovery_info: DhcpServiceInfo
+    ):
+        """Handle DHCP discovery of OpenEPaperLink AP."""
+        _LOGGER.debug(
+            "DHCP Discovery - Hostname: '%s', IP: %s, MAC: %s",
+            discovery_info.hostname,
+            discovery_info.ip,
+            discovery_info.macaddress,
+        )
 
-    async def async_step_reauth_confirm(
+        # Extract host IP from discovery info
+        host = discovery_info.ip
+
+        # Check for existing AP entries in config entries
+        # AP entries have CONF_HOST in data, BLE entries have device_type
+        for entry in self._async_current_entries():
+            if CONF_HOST in entry.data:
+                return self.async_abort(reason="single_instance_allowed")
+
+        # Set unique_id to IP address (same as manual setup)
+        # This ensures DHCP and manual discoveries are treated as the same entry
+        await self.async_set_unique_id(host)
+
+        # Check if this IP was already configured
+        self._abort_if_unique_id_configured()
+
+        # Store discovery info for confirmation step
+        self._dhcp_discovery_info = discovery_info
+        self._host = host
+
+        # Validate connectivity before showing confirmation
+        info, error = await self._validate_input(host)
+
+        if error:
+            _LOGGER.warning(
+                "DHCP discovered AP at %s failed validation: %s",
+                host,
+                error,
+            )
+            return self.async_abort(reason="cannot_connect")
+
+        # Set discovery context for proper display in UI
+        self.context["title_placeholders"] = {
+            "name": f"OEPL AP ({host})",
+        }
+
+        return await self.async_step_dhcp_confirm()
+
+    async def async_step_dhcp_confirm(
             self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle reauthorization confirmation."""
-        errors: dict[str, str] = {}
-
+    ):
+        """Confirm DHCP discovery of OpenEPaperLink AP."""
         if user_input is not None:
-            info, error = await self._validate_input(self._host)
-            if not error:
-                entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
-                if entry:
-                    self.hass.config_entries.async_update_entry(
-                        entry,
-                        data={**entry.data, CONF_HOST: self._host},
-                    )
-                    await self.hass.config_entries.async_reload(entry.entry_id)
-                    return self.async_abort(reason="reauth_successful")
+            # User confirmed - create the config entry
+            return self.async_create_entry(
+                title=f"OpenEPaperLink AP ({self._host})",
+                data={CONF_HOST: self._host},
+            )
 
-            errors["base"] = error
+        # Build description placeholders for the confirmation form
+        description_placeholders = {
+            "hostname": self._dhcp_discovery_info.hostname,
+            "ip": self._host,
+            "mac": self._dhcp_discovery_info.macaddress,
+        }
 
         return self.async_show_form(
-            step_id="reauth_confirm",
-            description_placeholders={"host": self._host},
-            errors=errors,
+            step_id="dhcp_confirm",
+            description_placeholders=description_placeholders,
         )
+
 
     @staticmethod
     @callback
@@ -441,7 +514,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         self._custom_font_dirs = self.config_entry.options.get("custom_font_dirs", "")
 
         # Check if this is a BLE device
-        entry_data = self.hass.data[DOMAIN][self.config_entry.entry_id]
+        entry_data = self.config_entry.runtime_data
         is_ble_device = is_ble_entry(entry_data)
         
         if is_ble_device:

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_time_interval
@@ -14,8 +15,6 @@ from .const import DOMAIN, SIGNAL_AP_UPDATE
 from .util import get_hub_from_hass
 
 _LOGGER = logging.getLogger(__name__)
-
-_STATE: dict[str, Any] = {"last_sync": None, "last_seen": None, "unsub": None, "cancel": None}
 
 _STALE_THRESHOLD = timedelta(minutes=20)
 _STALE_CHECK_INTERVAL = timedelta(minutes=5)
@@ -118,9 +117,9 @@ async def _check_stale_time(
     await _do_sync(hass, state)
 
 
-async def async_setup(hass: HomeAssistant) -> None:
+async def async_setup(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Initialize time sync extension: service and AP update listener."""
-    state = _STATE
+    state = {"last_sync": None, "last_seen": None}
 
     async def handle_service(call: ServiceCall) -> None:
         ok = await _do_sync(hass, state)
@@ -140,21 +139,11 @@ async def async_setup(hass: HomeAssistant) -> None:
             # Notification is best-effort; ignore if platform not loaded yet
             pass
 
-    # Register service to sync time on demand
-    if not hass.services.has_service(DOMAIN, "sync_ap_time"):
-        hass.services.async_register(DOMAIN, "sync_ap_time", handle_service)
-
-    # Subscribe to AP updates for automatic sync checks
-    if state.get("unsub") is None:
-        state["unsub"] = async_dispatcher_connect(
-            hass,
-            SIGNAL_AP_UPDATE,
-            partial(_handle_ap_update, hass, state),
-        )
-
-    if state.get("cancel") is None:
-        state["cancel"] = async_track_time_interval(
-            hass,
-            partial(_check_stale_time, hass, state),
-            _STALE_CHECK_INTERVAL,
-        )
+    hass.services.async_register(DOMAIN, "sync_ap_time", handle_service)
+    entry.async_on_unload(lambda: hass.services.async_remove(DOMAIN, "sync_ap_time"))
+    entry.async_on_unload(async_dispatcher_connect(
+        hass, SIGNAL_AP_UPDATE, partial(_handle_ap_update, hass, state)
+    ))
+    entry.async_on_unload(async_track_time_interval(
+        hass, partial(_check_stale_time, hass, state), _STALE_CHECK_INTERVAL
+    ))

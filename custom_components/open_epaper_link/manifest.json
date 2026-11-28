@@ -4,9 +4,6 @@
   "bluetooth": [
     {
       "manufacturer_id": 4919
-    },
-    {
-      "manufacturer_id": 9286
     }
   ],
   "codeowners": [
@@ -17,6 +14,11 @@
   "dependencies": [
     "bluetooth",
     "recorder"
+  ],
+  "dhcp": [
+    {
+      "hostname": "openepaperlink-*"
+    }
   ],
   "documentation": "https://github.com/OpenEPaperLink/Home_Assistant_Integration",
   "integration_type": "hub",
@@ -33,5 +35,5 @@
     "numpy>=1.26.4",
     "Pillow>=10.4.0"
   ],
-  "version": "2.3.1"
+  "version": "3.0.0"
 }

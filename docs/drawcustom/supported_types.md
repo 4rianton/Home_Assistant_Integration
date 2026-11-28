@@ -64,13 +64,14 @@ Example payload:
 
 # Color Support
 
-ESLs currently come in two variants: red and yellow accent colors. You can specify colors in several ways:
+ESLs predominantly come in two variants: red and yellow accent colors (tags with more also exist). You can specify colors in several ways:
 
 - Using explicit colors: `"black"`, `"white"`, `"red"`, `"yellow"`
-- Using halftone colors (set `dither=2`): `"half_black"`, (or `"gray"`, or `"grey"`), `"half_red"`, `"half_yellow"`
+- Using halftone colors (set `dither=2`): `"half_black"` (or `"gray"`, `"grey"`, `"half_white"`), `"half_red"`, `"half_yellow"`
 - Using single letter shortcuts: `"b"` (black), `"w"` (white), `"r"` (red), `"y"` (yellow)
-- Using halftone shortcuts: `"hb"`, `"g"` (50% black), `"hr"` (50% red), `"hy"` (50% yellow)
+- Using halftone shortcuts: `"hb"`, `"hw"` (50% black/gray), `"hr"` (50% red), `"hy"` (50% yellow)
 - Using `"accent"`, `"a"`, `"half_accent"`, or `"ha"` to automatically use the tag's accent color (red or yellow depending on the hardware)
+- Using hex colors: `"#RGB"` or `"#RRGGBB"` (e.g., `"#F00"` or `"#FF0000"` for red)
 
 Example payload adapting to tag color:
 ```yaml
@@ -87,12 +88,12 @@ Example payload adapting to tag color:
 
 All elements that support colors (text, shapes, icons, etc.) accept the following color properties:
 
-| Property     | Description                        | Values                                      |
-|--------------|------------------------------------|---------------------------------------------|
-| `color`      | Primary color                      | `white`, `black`, `accent`, `red`, `yellow` |
-| `fill`       | Fill color                         | `white`, `black`, `accent`, `red`, `yellow` |
-| `outline`    | Outline/border color               | `white`, `black`, `accent`, `red`, `yellow` |
-| `background` | Background color (when applicable) | `white`, `black`, `accent`, `red`, `yellow` |
+| Property     | Description                        | Values                                                      |
+|--------------|------------------------------------|-------------------------------------------------------------|
+| `color`      | Primary color                      | `white`, `black`, `accent`, `red`, `yellow`, `#RRGGBB`      |
+| `fill`       | Fill color                         | `white`, `black`, `accent`, `red`, `yellow`, `#RRGGBB`      |
+| `outline`    | Outline/border color               | `white`, `black`, `accent`, `red`, `yellow`, `#RRGGBB`      |
+| `background` | Background color (when applicable) | `white`, `black`, `accent`, `red`, `yellow`, `#RRGGBB`      |
 
 Using `"accent"` is recommended for portable scripts that should work with both red and yellow tags.
 
@@ -130,7 +131,7 @@ Custom fonts are supported for text elements. The integration provides several w
 The integration searches for fonts in these locations in order:
 
 1. **Custom font directories** (configured in the integration options)
-2. **Integration directory** - contains default fonts (`ppb.ttf`, `rbm.ttf`)
+2. **Integration assets directory** (`custom_components/open_epaper_link/imagegen/assets`) - contains default fonts (`ppb.ttf`, `rbm.ttf`)
 3. **Web directory** - (`/config/www/fonts/`)
 4. **Media directory** - (`/media/fonts/`)
 
@@ -287,6 +288,26 @@ Notes:
 - Works with Home Assistant templates
 - The `accent` color automatically adapts to the display type (red or yellow)
 
+#### Multiline Text with parse_colors
+
+When `parse_colors` is enabled, text elements support newline characters (`\n`) for creating multi-line colored text:
+
+```yaml
+- type: text
+  value: "Line 1\n[red]Red Line 2[/red]\n[yellow]Yellow Line 3[/yellow]"
+  x: "50%"
+  y: "50%"
+  font: "ppb.ttf"
+  size: 24
+  parse_colors: true
+  anchor: "mm"
+```
+Anchor Behavior with Multiline Colored Text:
+  - Anchors apply to the entire text block (all lines together)
+  - For example, anchor: "mm" centers the entire block at the specified coordinates
+  - Line spacing is controlled by the spacing parameter
+  - Each line respects the align parameter (left, center, right)
+
 ### Multiline Text
 Splits text into multiple lines based on a delimiter.
 
@@ -307,17 +328,18 @@ Splits text into multiple lines based on a delimiter.
 | `delimiter` | Character to split text        | Yes      | -                         | Single character                            |
 | `x`         | X position                     | Yes      | -                         | Pixels or percentage                        |
 | `offset_y`  | Vertical spacing between lines | Yes      | -                         | Pixels                                      |
-| `start_y`   | Starting Y position            | No       | Last position + y_padding | Pixels or percentage                        |
+| `y`         | Starting Y position            | No       | Last position + y_padding | Pixels or percentage                        |
 | `size`      | Font size                      | No       | `20`                      | Pixels                                      |
 | `font`      | Font file name                 | No       | `ppb.ttf`                 | Available fonts: `ppb.ttf`, `rbm.ttf`       |
 | `color`     | Text color                     | No       | `black`                   | `white`, `black`, `accent`, `red`, `yellow` |
 | `spacing`   | Additional line spacing        | No       | `0`                       | Pixels                                      |
 | `visible`   | Show/hide element              | No       | `true`                    | `true`, `false`                             |
+
 ### Inline Color Markup
 
 Multiline elements support inline color markup when `parse_colors` is enabled. This allows different parts of the text to be rendered in different colors without needing to create multiple text elements.
 
-Please take a look at Text element documentation above.
+**Important Limitation:** Color tags must be complete within each delimiter-separated segment. Color tags **cannot span across delimiters**.
 
 ### Line
 Draws a straight line.
@@ -655,16 +677,51 @@ Each entry in the `data` array can have these options:
   point_color: black
   value_scale: 1.0
 ```
-| Parameter     | Description                   | Required | Default | Notes               |
-|---------------|-------------------------------|----------|---------|---------------------|
-| `entity`      | Entity ID to plot             | Yes      | -       | String              |
-| `color`       | Line color                    | No       | `black` | Any supported color |
-| `width`       | Line width                    | No       | `1`     | Pixels              |
-| `smooth`      | Curve smoothing               | No       | `false` | `true`, `false`     |
-| `show_points` | Show data points              | No       | `false` | `true`, `false`     |
-| `point_size`  | Data point size               | No       | `3`     | Pixels              |
-| `point_color` | Data point color              | No       | `black` | Any supported color |
-| `value_scale` | Scale data points by a factor | No       | `1.0`   | Float               |
+| Parameter     | Description                                                        | Required | Default | Notes                       |
+|---------------|--------------------------------------------------------------------|----------|---------|-----------------------------|
+| `entity`      | Entity ID to plot                                                  | Yes      | -       | String                      |
+| `color`       | Line color                                                         | No       | `black` | Any supported color         |
+| `width`       | Line width                                                         | No       | `1`     | Pixels                      |
+| `span_gaps`   | Connect lines across gaps                                          | No       | `false` | `true`, `false`, or seconds |
+| `smooth`      | Curve smoothing                                                    | No       | `false` | `true`, `false`             |
+| `line_style`  | `linear`: direct connections between points, `step`: stair pattern | No       | linear  | `linear` or `step`          |
+| `show_points` | Show data points                                                   | No       | `false` | `true`, `false`             |
+| `point_size`  | Data point size                                                    | No       | `3`     | Pixels                      |
+| `point_color` | Data point color                                                   | No       | `black` | Any supported color         |
+| `value_scale` | Scale data points by a factor                                      | No       | `1.0`   | Float                       |
+
+#### Gap Handling
+
+By default, the plot creates visual gaps when sensor data is unavailable or null. This matches Home Assistant's history graph behavior and prevents misleading visual connections across missing data periods.
+
+**`span_gaps` Parameter Options:**
+
+- `false` (default): Break lines at null/unavailable values - creates visual gaps
+- `true`: Connect lines across all gaps
+- `<number>`: Only span time gaps smaller than N seconds
+
+**Examples:**
+
+```yaml
+# Default behavior - break at null values (recommended)
+- type: plot
+  data:
+    - entity: sensor.temperature
+      color: red
+       # span_gaps: false (implicit default)
+
+# Connect across all gaps
+- type: plot
+  data:
+    - entity: sensor.temperature
+      span_gaps: true
+
+# Only break at gaps longer than 1 hour
+- type: plot
+  data:
+    - entity: sensor.temperature
+      span_gaps: 3600  # seconds
+```
 
 #### Y-Legend Options
 ```yaml
