@@ -180,3 +180,6 @@ reboot_ap:
 
 refresh_tag_types:
   target:
+
+sync_ap_time:
+  fields: {}

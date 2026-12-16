@@ -150,6 +150,7 @@ def mock_client() -> Generator[AsyncMock]:
                 "set_ap_config_item",
                 "send_tag_cmd",
                 "reboot_ap",
+                "set_time",
                 "upload_image",
                 "set_led",
                 "set_alias",

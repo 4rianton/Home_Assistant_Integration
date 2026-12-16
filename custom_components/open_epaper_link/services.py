@@ -47,6 +47,7 @@ from py_atc_ble_oepl import ColorScheme as ATCColorScheme
 from .atc_coordinator import ATCConfigEntry, ATCRuntimeData
 from .const import DOMAIN, OPT_CUSTOM_FONT_DIRS, OPT_REDRAW_AFTER_RESTART
 from .coordinator import APCoordinator
+from .ext_time_sync import async_sync_ap_time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -691,6 +692,9 @@ async def _async_refresh_tag_types(call: ServiceCall) -> None:
 @callback
 def async_register_services(hass: HomeAssistant) -> None:
     """Register the integration's actions."""
+    hass.services.async_register(
+        DOMAIN, "sync_ap_time", async_sync_ap_time, schema=vol.Schema({})
+    )
     hass.services.async_register(
         DOMAIN,
         "drawcustom",

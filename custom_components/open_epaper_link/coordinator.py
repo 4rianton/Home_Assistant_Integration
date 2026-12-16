@@ -20,6 +20,7 @@ from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
     async_dispatcher_send,
 )
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 from oepl import (
@@ -58,6 +59,7 @@ from .const import (
     SIGNAL_ENTRIES_CHANGED,
     SIGNAL_TAG_INTERACTION,
 )
+from .ext_time_sync import CHECK_INTERVAL, ClockSync
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -126,6 +128,7 @@ class APCoordinator(DataUpdateCoordinator[dict[str, Tag]]):
         self.ap_config: APConfig | None = None
         self.ap_status: APStatus | None = None
         self.online = False
+        self.clock = ClockSync(self)
 
         # Only definitions the AP actually served. A miss is not remembered,
         # so the next lookup asks again rather than failing until a reload.
@@ -226,6 +229,14 @@ class APCoordinator(DataUpdateCoordinator[dict[str, Tag]]):
             ),
         ]
         await self.client.connect()
+        self._unsubs.append(
+            async_track_time_interval(
+                self.hass,
+                self.clock.check_stale,
+                CHECK_INTERVAL,
+                cancel_on_shutdown=True,
+            )
+        )
 
     async def async_shutdown(self) -> None:
         """Close the WebSocket and drop callbacks."""
@@ -416,6 +427,7 @@ class APCoordinator(DataUpdateCoordinator[dict[str, Tag]]):
     def _handle_ap_status(self, status: APStatus) -> None:
         """Handle a pushed AP status message."""
         self.ap_status = status
+        self.clock.status(status)
         self.async_update_listeners()
 
     @callback

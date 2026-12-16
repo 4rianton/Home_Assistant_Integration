@@ -512,6 +512,10 @@
     }
   },
   "services": {
+    "sync_ap_time": {
+      "name": "Sync AP time",
+      "description": "Set the clock of the single loaded access point to Home Assistant time."
+    },
     "drawcustom": {
       "name": "Draw custom image",
       "description": "Draws an image built from a list of elements on one or more tags.",
